@@ -8,14 +8,21 @@ import com.linux.agent.repository.ServiceCenterRepository;
 import com.linux.agent.security.AuthInterceptor;
 import com.linux.agent.security.Tokens;
 import com.linux.agent.web.AppException;
+import com.linux.agent.web.ErrorCode;
 import com.linux.agent.web.TextDiff;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -176,6 +183,21 @@ public class ServiceCenterService {
                 .orElseThrow(() -> AppException.notFound("version_not_found"));
     }
 
+    public Map<String, Object> previewConfig(String serviceId, String versionId) {
+        ServiceEntry service = findService(repository.load(), requireId(serviceId));
+        ConfigVersion target = configVersionOf(service, requireId(versionId));
+        Path path = existingConfigPath(service);
+        String current = readFile(path);
+        Map<String, Object> result = new LinkedHashMap<>(configDiff(current, nullToEmpty(target.content())));
+        result.put("path", path.toString());
+        result.put("base_revision", configRevision(path, target.id(), current));
+        return result;
+    }
+
+    public synchronized Map<String, Object> publishConfig(Map<String, Object> body) {
+        return applyPreviewedConfig(body, "config_publish", "config-publish");
+    }
+
     public Map<String, Object> diff(String fromId, String toId) {
         if (fromId == null || toId == null) {
             throw AppException.validation("from and to are required");
@@ -190,8 +212,16 @@ public class ServiceCenterService {
             fromContent = nullToEmpty(versionDetail(fromId).content());
             toContent = nullToEmpty(versionDetail(toId).content());
         }
-        List<Map<String, Object>> lines =
-                TextDiff.diffLines(fromContent.split("\n", -1), toContent.split("\n", -1));
+        return configDiff(fromContent, toContent);
+    }
+
+    private Map<String, Object> configDiff(String fromContent, String toContent) {
+        List<Map<String, Object>> lines;
+        try {
+            lines = TextDiff.diffLines(fromContent.split("\n", -1), toContent.split("\n", -1));
+        } catch (IllegalArgumentException e) {
+            throw AppException.validation("配置内容过大，无法生成差异预览");
+        }
         long added = lines.stream().filter(l -> "add".equals(l.get("op"))).count();
         long removed = lines.stream().filter(l -> "remove".equals(l.get("op"))).count();
         return Map.of("lines", lines, "added", added, "removed", removed);
@@ -232,13 +262,16 @@ public class ServiceCenterService {
     }
 
     public synchronized Map<String, Object> rollback(Map<String, Object> body) {
+        if (body.containsKey("base_revision")) {
+            Map<String, Object> result = new LinkedHashMap<>(
+                    applyPreviewedConfig(body, "config_rollback", "config-rollback"));
+            result.put("rolled_back_to", result.get("version_id"));
+            return result;
+        }
         String serviceId = requireId(str(body.get("service_id")));
         String versionId = requireId(str(body.get("version_id")));
         ServiceEntry service = findService(repository.load(), serviceId);
-        ConfigVersion target = versionDetail(versionId);
-        if (!target.serviceId().equals(serviceId)) {
-            throw AppException.validation("version does not belong to this service");
-        }
+        ConfigVersion target = configVersionOf(service, versionId);
         if (service.configPath == null || service.configPath.isBlank()) {
             throw AppException.validation("service has no config_path configured");
         }
@@ -249,6 +282,98 @@ public class ServiceCenterService {
         audit.append("service", operator(), "config-rollback", "service:" + serviceId, "success",
                 Map.of("version_id", versionId));
         return Map.of("status", "ok", "rolled_back_to", versionId);
+    }
+
+    private Map<String, Object> applyPreviewedConfig(Map<String, Object> body, String changeType, String auditAction) {
+        String baseRevision = str(body.get("base_revision"));
+        if (baseRevision == null || baseRevision.isBlank()) {
+            throw AppException.validation("请先预览配置差异");
+        }
+        ServiceCenterRepository.ServiceCenterDocument doc = repository.load();
+        ServiceEntry service = findService(doc, requireId(str(body.get("service_id"))));
+        ConfigVersion target = configVersionOf(service, requireId(str(body.get("version_id"))));
+        Path path = existingConfigPath(service);
+        String current = readFile(path);
+        if (!baseRevision.equals(configRevision(path, target.id(), current))) {
+            throw new AppException(ErrorCode.CONFIG_CHANGED, "配置文件已变化，请重新预览");
+        }
+        String content = nullToEmpty(target.content());
+
+        ConfigVersion previous = doc.configVersions.stream()
+                .filter(version -> service.id.equals(version.serviceId())
+                        && service.configPath.equals(version.configPath())
+                        && current.equals(nullToEmpty(version.content())))
+                .findFirst().orElseGet(() -> {
+                    ConfigVersion backup = new ConfigVersion("cv-" + tokens.shortId(),
+                            service.id, service.configPath, current, "变更前备份", operator(), Instant.now());
+                    doc.configVersions.add(backup);
+                    return backup;
+                });
+        Map<String, Object> change = Map.of("version_id", target.id(), "previous_version_id", previous.id(),
+                "result", "success");
+        boolean changed = !current.equals(content);
+        if (changed) {
+            replaceConfigFile(path, content);
+        }
+        try {
+            recordChange(doc, service.id, changeType, change);
+        } catch (UncheckedIOException e) {
+            if (changed && content.equals(readFile(path))) {
+                replaceConfigFile(path, current);
+            }
+            throw e;
+        }
+        audit.append("service", operator(), auditAction, "service:" + service.id, "success", change);
+        return Map.of("status", "ok", "version_id", target.id(), "previous_version_id", previous.id());
+    }
+
+    private ConfigVersion configVersionOf(ServiceEntry service, String versionId) {
+        ConfigVersion target = versionDetail(versionId);
+        if (!target.serviceId().equals(service.id)) {
+            throw AppException.validation("version does not belong to this service");
+        }
+        return target;
+    }
+
+    private static Path existingConfigPath(ServiceEntry service) {
+        if (service.configPath == null || service.configPath.isBlank()) {
+            throw AppException.validation("请先登记配置文件路径");
+        }
+        try {
+            Path path = guardConfigPath(service.configPath).toRealPath();
+            FileService.ensureNotDenied(path);
+            if (!Files.isRegularFile(path)) {
+                throw AppException.validation("配置路径必须指向文件");
+            }
+            return path;
+        } catch (IOException e) {
+            throw AppException.notFound("无法访问服务配置文件");
+        }
+    }
+
+    private static String configRevision(Path path, String versionId, String content) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            String input = path + "\0" + versionId + "\0" + content;
+            return HexFormat.of().formatHex(digest.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void replaceConfigFile(Path path, String content) {
+        try {
+            Path temp = Files.createTempFile(path.getParent(), ".ops-config-", ".tmp");
+            try {
+                Files.copy(path, temp, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                Files.writeString(temp, content, StandardCharsets.UTF_8);
+                Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        } catch (IOException e) {
+            throw AppException.validation("写入配置文件失败");
+        }
     }
 
     public List<ChangeRecord> changes(String serviceId, int limit) {

@@ -89,6 +89,17 @@ public class ServiceCenterController {
         return service.rollback(body);
     }
 
+    @GetMapping("/api/services/config/preview")
+    public Map<String, Object> preview(@RequestParam("service_id") String serviceId,
+                                       @RequestParam("version_id") String versionId) {
+        return service.previewConfig(serviceId, versionId);
+    }
+
+    @PostMapping("/api/services/config/publish")
+    public Map<String, Object> publish(@RequestBody Map<String, Object> body) {
+        return service.publishConfig(body);
+    }
+
     @GetMapping("/api/services/changes")
     public Object changes(@RequestParam(value = "service_id", required = false) String serviceId,
                           @RequestParam(value = "limit", defaultValue = "50") int limit,

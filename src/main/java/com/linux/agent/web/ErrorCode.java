@@ -4,6 +4,7 @@ public enum ErrorCode {
     OK("ok", 200),
     VALIDATION_ERROR("validation_error", 400),
     NOT_FOUND("not_found", 404),
+    CONFIG_CHANGED("config_changed", 409),
     UNAUTHENTICATED("unauthenticated", 401),
     PERMISSION_DENIED("permission_denied", 403),
     CSRF_REQUIRED("csrf_required", 403),

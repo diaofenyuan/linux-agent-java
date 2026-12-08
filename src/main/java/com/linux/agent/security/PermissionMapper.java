@@ -51,6 +51,7 @@ public class PermissionMapper {
             new Rule("GET", "/api/risk/scan", "risk:scan"),
 
             new Rule("POST", "/api/services/config/versions", "config:modify"),
+            new Rule("POST", "/api/services/config/publish", "config:rollback"),
             new Rule("POST", "/api/services/config/rollback", "config:rollback"),
             new Rule("POST", "/api/services/**", "service:operate"),
             new Rule("POST", "/api/services", "service:operate"),

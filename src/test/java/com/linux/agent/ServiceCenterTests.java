@@ -175,4 +175,72 @@ class ServiceCenterTests extends AbstractApiTest {
                         .queryParam("version_id", versionOneId))
                 .andExpect(jsonPath("$.drifted").value(false));
     }
+
+    @Test
+    @Order(6)
+    void previewPublishAndRestorePreviousFile() throws Exception {
+        AuthSession admin = adminSession();
+        Files.writeString(configFile, "a=7\n");
+
+        String baseRevision = previewRevision(admin, versionTwoId, "a=7");
+        assertEquals("a=7\n", Files.readString(configFile));
+
+        MvcResult result = mockMvc.perform(post("/api/services/config/publish")
+                        .cookie(admin.cookie()).header("X-CSRF-Token", admin.csrf())
+                        .contentType("application/json")
+                        .content(json(Map.of("service_id", serviceId, "version_id", versionTwoId,
+                                "base_revision", baseRevision))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version_id").value(versionTwoId))
+                .andExpect(jsonPath("$.previous_version_id").isNotEmpty())
+                .andReturn();
+        assertEquals("a=2\nb=2\nc=3\n", Files.readString(configFile));
+        String previous = objectMapper.readTree(result.getResponse().getContentAsString())
+                .path("previous_version_id").asText();
+
+        String rollbackRevision = previewRevision(admin, previous, "a=2");
+        mockMvc.perform(post("/api/services/config/rollback")
+                        .cookie(admin.cookie()).header("X-CSRF-Token", admin.csrf())
+                        .contentType("application/json")
+                        .content(json(Map.of("service_id", serviceId, "version_id", previous,
+                                "base_revision", rollbackRevision))))
+                .andExpect(status().isOk());
+        assertEquals("a=7\n", Files.readString(configFile));
+
+        mockMvc.perform(get("/api/services/changes").cookie(admin.cookie())
+                        .queryParam("service_id", serviceId))
+                .andExpect(jsonPath("$[0].type").value("config_rollback"))
+                .andExpect(jsonPath("$[1].type").value("config_publish"))
+                .andExpect(jsonPath("$[1].detail.previous_version_id").value(previous));
+    }
+
+    @Test
+    @Order(7)
+    void publishingRejectsChangedFileAfterPreview() throws Exception {
+        AuthSession admin = adminSession();
+        Files.writeString(configFile, "a=1\n");
+        String baseRevision = previewRevision(admin, versionTwoId, "a=1");
+        Files.writeString(configFile, "a=99\n");
+
+        mockMvc.perform(post("/api/services/config/publish")
+                        .cookie(admin.cookie()).header("X-CSRF-Token", admin.csrf())
+                        .contentType("application/json")
+                        .content(json(Map.of("service_id", serviceId, "version_id", versionTwoId,
+                                "base_revision", baseRevision))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("config_changed"));
+        assertEquals("a=99\n", Files.readString(configFile));
+    }
+
+    private String previewRevision(AuthSession admin, String versionId, String removedLine) throws Exception {
+        MvcResult preview = mockMvc.perform(get("/api/services/config/preview")
+                        .cookie(admin.cookie()).queryParam("service_id", serviceId)
+                        .queryParam("version_id", versionId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lines[?(@.op == 'remove' && @.text == '" + removedLine + "')]").isNotEmpty())
+                .andExpect(jsonPath("$.base_revision").isNotEmpty())
+                .andReturn();
+        return objectMapper.readTree(preview.getResponse().getContentAsString())
+                .path("base_revision").asText();
+    }
 }
