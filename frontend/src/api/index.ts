@@ -2,6 +2,15 @@ import http from './http'
 
 type Any = Record<string, any>
 
+export type ConfigDiff = {
+  lines: { op: 'add' | 'remove' | 'same'; text: string }[]
+  added: number
+  removed: number
+}
+
+type ConfigFile = { path: string; content: string }
+type ConfigPreview = ConfigDiff & { path: string; base_revision: string }
+
 export const api = {
   auth: {
     bootstrap: (): Promise<{ initialized: boolean }> => http.get('/api/auth/bootstrap'),
@@ -81,17 +90,20 @@ export const api = {
     upsert: (body: Any): Promise<Any> => http.post('/api/services', body),
     detail: (id: string): Promise<Any> => http.get('/api/services/detail', { params: { id } }),
     lifecycle: (body: Any): Promise<Any> => http.post('/api/services/lifecycle', body),
-    readConfig: (serviceId: string): Promise<Any> =>
+    readConfig: (serviceId: string): Promise<ConfigFile> =>
       http.get('/api/services/config/read', { params: { service_id: serviceId } }),
     versions: (serviceId: string): Promise<Any> =>
       http.get('/api/services/config/versions', { params: { service_id: serviceId } }),
     saveVersion: (body: Any): Promise<Any> => http.post('/api/services/config/versions', body),
     versionDetail: (id: string): Promise<Any> =>
       http.get('/api/services/config/versions/detail', { params: { id } }),
-    diff: (from: string, to: string): Promise<Any> =>
+    diff: (from: string, to: string): Promise<ConfigDiff> =>
       http.get('/api/services/config/diff', { params: { from, to } }),
     drift: (serviceId: string, versionId?: string): Promise<Any> =>
       http.get('/api/services/config/drift', { params: { service_id: serviceId, version_id: versionId } }),
+    previewConfig: (serviceId: string, versionId: string): Promise<ConfigPreview> =>
+      http.get('/api/services/config/preview', { params: { service_id: serviceId, version_id: versionId } }),
+    publishConfig: (body: Any): Promise<Any> => http.post('/api/services/config/publish', body),
     rollback: (body: Any): Promise<Any> => http.post('/api/services/config/rollback', body),
     changes: (params?: Any): Promise<Any> => http.get('/api/services/changes', { params }),
   },
