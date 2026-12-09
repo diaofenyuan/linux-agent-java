@@ -13,7 +13,9 @@
 
 ## 快速启动
 
-**Windows 一键运行**：双击项目根目录的 `start.bat` 即可——自动检测 Java/前端产物/后端 jar（缺失时用 Maven 构建）、后台启动服务、等待健康检查并自动打开浏览器访问控制台。数据存放在 `.runtime/`，日志在 `.runtime/console.log`。再次双击会直接打开已运行的控制台；`stop.bat` 一键停止。
+**Windows 双击启动 WSL 版**。运行项目根目录的 `start.bat`，默认使用本机的 `Ubuntu-22.04`。如发行版名称不同，可设置 Windows 环境变量 `OPS_AGENT_WSL_DISTRO`。在 Ubuntu 内准备 JDK 17+、Maven 3.8+ 和 Node.js 22（Maven 和 Node.js 用于构建），并保持 WSL 的 localhost 转发开启。
+
+脚本在 Ubuntu 内构建并启动后端，健康检查通过后用 Windows 浏览器打开 `http://127.0.0.1:18080/`。运行数据位于项目的 `.runtime/`，WSL 启动日志位于 `.runtime/wsl-console.log`。再次运行 `start.bat` 会复用已运行的服务，运行 `stop.bat` 可停止服务。
 
 ```bash
 # 手动方式

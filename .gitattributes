@@ -1,0 +1,3 @@
+start.bat text eol=crlf
+stop.bat text eol=crlf
+deploy/wsl-agent.sh text eol=lf
