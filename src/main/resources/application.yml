@@ -39,4 +39,8 @@ ops-agent:
   test-run-dir: ${OPS_AGENT_TEST_RUN_DIR:}
   file-roots: ${OPS_AGENT_FILE_ROOTS:}
   metrics-public: ${OPS_AGENT_METRICS_PUBLIC:false}
+  monitor:
+    enabled: ${OPS_AGENT_MONITOR_ENABLED:true}
+    interval-ms: ${OPS_AGENT_MONITOR_INTERVAL_MS:60000}
+    initial-delay-ms: ${OPS_AGENT_MONITOR_INITIAL_DELAY_MS:15000}
   frontend-dir: ${OPS_AGENT_FRONTEND_DIR:}

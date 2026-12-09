@@ -22,7 +22,8 @@ public class MonitoringService {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
 
-    private final OsCollectors collectors;    private final MonitorRepository repository;
+    private final OsCollectors collectors;
+    private final MonitorRepository repository;
     private final Tokens tokens;
     private final ObjectMapper mapper;
     private final AuditService audit;
@@ -185,7 +186,8 @@ public class MonitoringService {
         return alerts.stream().filter(a -> status.equalsIgnoreCase(a.status)).toList();
     }
 
-    public MonitorRepository.Alert transition(String alertId, String action) {
+    // 告警状态的读改写与采集共用同一把锁，避免并发更新相互覆盖。
+    public synchronized MonitorRepository.Alert transition(String alertId, String action) {
         MonitorRepository.MonitorState state = repository.loadState();
         MonitorRepository.Alert target = state.alerts.stream()
                 .filter(a -> a.id.equals(alertId))
@@ -208,7 +210,7 @@ public class MonitoringService {
         return List.copyOf(repository.loadState().suppressions);
     }
 
-    public MonitorRepository.Suppression addSuppression(Map<String, Object> body) {
+    public synchronized MonitorRepository.Suppression addSuppression(Map<String, Object> body) {
         MonitorRepository.MonitorState state = repository.loadState();
         MonitorRepository.Suppression suppression = new MonitorRepository.Suppression();
         suppression.id = "sup-" + tokens.shortId();

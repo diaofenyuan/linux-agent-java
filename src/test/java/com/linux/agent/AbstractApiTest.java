@@ -38,6 +38,7 @@ public abstract class AbstractApiTest {
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
         registry.add("ops-agent.data-dir", () -> TMP.toString());
+        registry.add("ops-agent.monitor.enabled", () -> "false");
     }
 
     @BeforeEach

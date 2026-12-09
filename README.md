@@ -65,6 +65,14 @@ src/main/java/com/linux/agent/
 
 `OPS_AGENT_DATA_DIR`、`OPS_AGENT_AUDIT_LOG`、`OPS_AGENT_AUTH_STORE`、`OPS_AGENT_ASSET_STORE`、`OPS_AGENT_SERVICE_CENTER_STORE`、`OPS_AGENT_INCIDENT_STORE`、`OPS_AGENT_API_CONFIG`、`OPS_AGENT_EXECUTION_STORE`、`OPS_AGENT_GUARDRAILS_STORE`、`OPS_AGENT_GUARDRAILS_APPROVAL_STORE`、`OPS_AGENT_TERMINAL_LOG_DIR`、`OPS_AGENT_ORCHESTRATION_DIR`、`OPS_AGENT_MCP_STORE`、`OPS_AGENT_MCP_INVOCATION_LOG`、`OPS_AGENT_CHATOPS_STORE`、`OPS_AGENT_ALERT_RULES_CONFIG`、`OPS_AGENT_ALERT_STATE_STORE`、`OPS_AGENT_METRICS_HISTORY_STORE`、`OPS_AGENT_LATEST_SNAPSHOT_STORE`、`OPS_AGENT_TEST_RUN_DIR`、`OPS_AGENT_PORT`、`OPS_AGENT_BIND`、`OPS_AGENT_FRONTEND_DIR`
 
+定时监控默认开启。首次采集等待 15 秒，每次采集完成后等待 60 秒再执行下一次采集。采集结果写入监控历史，并用于评估告警规则。
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `OPS_AGENT_MONITOR_ENABLED` | `true` | 设为 `false` 可关闭定时采集，仍可手动采集 |
+| `OPS_AGENT_MONITOR_INTERVAL_MS` | `60000` | 两次采集之间的等待时间，单位为毫秒 |
+| `OPS_AGENT_MONITOR_INITIAL_DELAY_MS` | `15000` | 应用启动后首次采集的等待时间，单位为毫秒 |
+
 ## 已实现
 
 - 统一响应 `{ok, code, message, data, meta, request_id}` 与稳定错误码（ok/validation_error/not_found/unauthenticated/permission_denied/csrf_required/internal_error 等）
