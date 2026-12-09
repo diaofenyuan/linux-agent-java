@@ -1,9 +1,16 @@
 package com.linux.agent;
 
+import com.linux.agent.audit.AuditService;
+import com.linux.agent.domain.ConfigVersion;
+import com.linux.agent.domain.ServiceEntry;
+import com.linux.agent.repository.ServiceCenterRepository;
+import com.linux.agent.security.Tokens;
+import com.linux.agent.service.ServiceCenterService;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -11,9 +18,14 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -197,6 +209,7 @@ class ServiceCenterTests extends AbstractApiTest {
         assertEquals("a=2\nb=2\nc=3\n", Files.readString(configFile));
         String previous = objectMapper.readTree(result.getResponse().getContentAsString())
                 .path("previous_version_id").asText();
+        assertDriftBaseline(admin, versionTwoId);
 
         String rollbackRevision = previewRevision(admin, previous, "a=2");
         mockMvc.perform(post("/api/services/config/rollback")
@@ -206,6 +219,7 @@ class ServiceCenterTests extends AbstractApiTest {
                                 "base_revision", rollbackRevision))))
                 .andExpect(status().isOk());
         assertEquals("a=7\n", Files.readString(configFile));
+        assertDriftBaseline(admin, previous);
 
         mockMvc.perform(get("/api/services/changes").cookie(admin.cookie())
                         .queryParam("service_id", serviceId))
@@ -232,6 +246,32 @@ class ServiceCenterTests extends AbstractApiTest {
         assertEquals("a=99\n", Files.readString(configFile));
     }
 
+    @Test
+    void publishingKeepsOriginalFileIfBackupCannotBeSaved(@TempDir Path directory) throws IOException {
+        Path file = Files.writeString(directory.resolve("service.conf"), "a=old\n");
+        ServiceEntry entry = new ServiceEntry();
+        entry.id = "svc-backup-test";
+        entry.name = "backup-test";
+        entry.configPath = file.toString();
+        ConfigVersion target = new ConfigVersion("cv-target", entry.id, entry.configPath,
+                "a=new\n", null, "test", Instant.now());
+        var document = new ServiceCenterRepository.ServiceCenterDocument();
+        document.services.add(entry);
+        document.configVersions.add(target);
+
+        var repository = mock(ServiceCenterRepository.class);
+        when(repository.load()).thenReturn(document);
+        doThrow(new UncheckedIOException(new IOException("backup store unavailable")))
+                .when(repository).save(document);
+        var service = new ServiceCenterService(repository, new Tokens(), mock(AuditService.class));
+        Object revision = service.previewConfig(entry.id, target.id()).get("base_revision");
+
+        assertThrows(UncheckedIOException.class, () -> service.publishConfig(Map.of(
+                "service_id", entry.id, "version_id", target.id(), "base_revision", revision)));
+        assertEquals("a=old\n", Files.readString(file));
+        assertEquals(0, document.changes.size());
+    }
+
     private String previewRevision(AuthSession admin, String versionId, String removedLine) throws Exception {
         MvcResult preview = mockMvc.perform(get("/api/services/config/preview")
                         .cookie(admin.cookie()).queryParam("service_id", serviceId)
@@ -242,5 +282,13 @@ class ServiceCenterTests extends AbstractApiTest {
                 .andReturn();
         return objectMapper.readTree(preview.getResponse().getContentAsString())
                 .path("base_revision").asText();
+    }
+
+    private void assertDriftBaseline(AuthSession admin, String versionId) throws Exception {
+        mockMvc.perform(get("/api/services/config/drift").cookie(admin.cookie())
+                        .queryParam("service_id", serviceId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.baseline_version_id").value(versionId))
+                .andExpect(jsonPath("$.drifted").value(false));
     }
 }

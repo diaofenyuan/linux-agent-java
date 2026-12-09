@@ -228,11 +228,12 @@ public class ServiceCenterService {
     }
 
     public Map<String, Object> drift(String serviceId, String versionId) {
-        ServiceEntry service = findService(repository.load(), requireId(serviceId));
+        ServiceCenterRepository.ServiceCenterDocument doc = repository.load();
+        ServiceEntry service = findService(doc, requireId(serviceId));
         if (service.configPath == null || service.configPath.isBlank()) {
             throw AppException.validation("service has no config_path configured");
         }
-        List<ConfigVersion> versions = repository.load().configVersions.stream()
+        List<ConfigVersion> versions = doc.configVersions.stream()
                 .filter(v -> v.serviceId().equals(service.id))
                 .toList();
         if (versions.isEmpty()) {
@@ -245,7 +246,7 @@ public class ServiceCenterService {
                     .findFirst()
                     .orElseThrow(() -> AppException.notFound("version_not_found"));
         } else {
-            baseline = versions.get(versions.size() - 1);
+            baseline = defaultBaseline(doc, service, versions);
         }
         String disk = readFile(guardConfigPath(service.configPath));
         boolean drifted = !nullToEmpty(baseline.content()).equals(nullToEmpty(disk));
@@ -259,6 +260,36 @@ public class ServiceCenterService {
             result.put("diff", lines);
         }
         return result;
+    }
+
+    private ConfigVersion defaultBaseline(ServiceCenterRepository.ServiceCenterDocument doc, ServiceEntry service,
+                                          List<ConfigVersion> versions) {
+        ConfigVersion latestDraft = null;
+        // 发布或回滚后，以实际应用的版本检测漂移。旧记录没有应用历史时沿用草稿基准。
+        for (int i = doc.changes.size() - 1; i >= 0; i--) {
+            ChangeRecord change = doc.changes.get(i);
+            if (!service.id.equals(change.serviceId()) || change.detail() == null) {
+                continue;
+            }
+            boolean applied = "config_publish".equals(change.type()) || "config_rollback".equals(change.type());
+            if (!applied && (latestDraft != null || !"config_save".equals(change.type()))) {
+                continue;
+            }
+            Object versionId = change.detail().get("version_id");
+            ConfigVersion version = versions.stream().filter(v -> v.id().equals(versionId)).findFirst().orElse(null);
+            if (version == null) {
+                continue;
+            }
+            if (applied) {
+                Object appliedPath = change.detail().getOrDefault("config_path", version.configPath());
+                if (service.configPath.equals(appliedPath)) {
+                    return version;
+                }
+            } else {
+                latestDraft = version;
+            }
+        }
+        return latestDraft == null ? versions.get(versions.size() - 1) : latestDraft;
     }
 
     public synchronized Map<String, Object> rollback(Map<String, Object> body) {
@@ -277,8 +308,8 @@ public class ServiceCenterService {
         }
         writeFile(guardConfigPath(service.configPath), nullToEmpty(target.content()));
         ServiceCenterRepository.ServiceCenterDocument doc = repository.load();
-        recordChange(doc, serviceId, "config_rollback", Map.of("version_id", versionId));
-        repository.save(doc);
+        recordChange(doc, service.id, "config_rollback",
+                Map.of("version_id", versionId, "config_path", service.configPath));
         audit.append("service", operator(), "config-rollback", "service:" + serviceId, "success",
                 Map.of("version_id", versionId));
         return Map.of("status", "ok", "rolled_back_to", versionId);
@@ -303,23 +334,29 @@ public class ServiceCenterService {
                 .filter(version -> service.id.equals(version.serviceId())
                         && service.configPath.equals(version.configPath())
                         && current.equals(nullToEmpty(version.content())))
-                .findFirst().orElseGet(() -> {
-                    ConfigVersion backup = new ConfigVersion("cv-" + tokens.shortId(),
-                            service.id, service.configPath, current, "变更前备份", operator(), Instant.now());
-                    doc.configVersions.add(backup);
-                    return backup;
-                });
+                .findFirst().orElse(null);
+        if (previous == null) {
+            previous = new ConfigVersion("cv-" + tokens.shortId(), service.id, service.configPath,
+                    current, "变更前备份", operator(), Instant.now());
+            // 先持久化原内容，进程在替换配置后退出时仍可手动恢复。
+            doc.configVersions.add(previous);
+            repository.save(doc);
+        }
         Map<String, Object> change = Map.of("version_id", target.id(), "previous_version_id", previous.id(),
-                "result", "success");
+                "config_path", service.configPath, "result", "success");
         boolean changed = !current.equals(content);
         if (changed) {
-            replaceConfigFile(path, content);
+            replaceConfigFile(path, current, content);
         }
         try {
             recordChange(doc, service.id, changeType, change);
         } catch (UncheckedIOException e) {
-            if (changed && content.equals(readFile(path))) {
-                replaceConfigFile(path, current);
+            if (changed) {
+                try {
+                    replaceConfigFile(path, content, current);
+                } catch (AppException restoreFailure) {
+                    e.addSuppressed(restoreFailure);
+                }
             }
             throw e;
         }
@@ -361,12 +398,15 @@ public class ServiceCenterService {
         }
     }
 
-    private static void replaceConfigFile(Path path, String content) {
+    private static void replaceConfigFile(Path path, String expected, String content) {
         try {
             Path temp = Files.createTempFile(path.getParent(), ".ops-config-", ".tmp");
             try {
                 Files.copy(path, temp, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
                 Files.writeString(temp, content, StandardCharsets.UTF_8);
+                if (!expected.equals(Files.readString(path, StandardCharsets.UTF_8))) {
+                    throw new AppException(ErrorCode.CONFIG_CHANGED, "配置文件已变化，请重新预览");
+                }
                 Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(temp);
